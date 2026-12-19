@@ -5,11 +5,17 @@ $ErrorActionPreference = "Stop"
 
 Write-Host "正在使用 PyInstaller 打包 Fish Audio Studio..." -ForegroundColor Cyan
 
+$iconArg = @()
+if (Test-Path "assets\fish_studio.ico") {
+  $iconArg = @("--icon", "assets\fish_studio.ico")
+}
+
 pyinstaller `
   --noconfirm `
   --clean `
   --windowed `
   --name "FishAudioStudio" `
+  @iconArg `
   --add-data "fish_audio_app\web_ui;fish_audio_app\web_ui" `
   fish_studio.py
 

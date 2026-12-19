@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Fish Audio Studio (酷炫桌面版) 启动入口。
+Fish Audio Studio (桌面音频工作站) 启动入口。
 
 启动优先级:
   1. 若已安装 pywebview (`pip install pywebview`) -> 启动原生 Windows WebView2 桌面窗口
-  2. 否则自动检测系统内置 Microsoft Edge / Chrome -> 以独立桌面应用模式 (--app) 启动
+  2. 否则自动检测系统内置 Microsoft Edge / Chrome -> 使用独立 --user-data-dir 以桌面应用模式 (--app) 启动，
+     确保即使后台已运行 Edge 也不会秒退
   3. 均不可用时回退到系统默认浏览器打开本地工作站
 """
 
@@ -14,7 +15,7 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
+import tempfile
 import time
 import webbrowser
 from pathlib import Path
@@ -51,6 +52,7 @@ def _find_chromium_app_browser() -> str | None:
 
 def main() -> None:
     server, state, url, _token = start_studio_server()
+    profile_dir: Path | None = None
     try:
         # 优先使用 pywebview 原生桌面窗口
         try:
@@ -59,7 +61,7 @@ def main() -> None:
             webview.create_window(
                 title="Fish Audio Studio — 语音合成与多角色剧本工作站",
                 url=url,
-                width=1280,
+                width=1300,
                 height=860,
                 min_size=(1024, 720),
                 background_color="#0B0E14",
@@ -69,22 +71,25 @@ def main() -> None:
         except ImportError:
             pass
 
-        # 回退到系统 Edge / Chrome 独立桌面 App 窗口（零依赖、无地址栏）
+        # 回退到系统 Edge / Chrome 独立桌面 App 窗口（使用独立 user-data-dir 避免进程移交秒退）
         browser = _find_chromium_app_browser()
         if browser:
-            print(f"[Fish Audio Studio] 已在桌面应用窗口启动: {url}")
-            print("提示: 安装 `pip install pywebview` 可获得更原生的内置桌面窗口。关闭窗口或按 Ctrl+C 退出。")
+            profile_dir = Path(tempfile.mkdtemp(prefix="fish_studio_profile_"))
+            print(f"[Fish Audio Studio] 已在独立桌面应用窗口启动: {url}")
             proc = subprocess.Popen(
                 [
                     browser,
                     f"--app={url}",
-                    "--window-size=1280,860",
+                    f"--user-data-dir={profile_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--window-size=1300,860",
                 ]
             )
             try:
                 proc.wait()
             except KeyboardInterrupt:
-                pass
+                proc.terminate()
             return
 
         # 最终回退到默认浏览器
@@ -97,6 +102,8 @@ def main() -> None:
     finally:
         server.shutdown()
         state.cleanup()
+        if profile_dir is not None:
+            shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

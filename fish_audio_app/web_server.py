@@ -1,22 +1,29 @@
-"""酷炫版桌面音频工作站本地后端服务（纯标准库 ThreadingHTTPServer）。
+"""Fish Audio Studio 本地后端服务（纯标准库 ThreadingHTTPServer）。
 
-100% 复用 fish_audio_app 现有核心模块，为前端 WebView / App 窗口提供
-REST API、音频流读取、实时波形下载、分段合成进度与本地配置持久化。
+特性:
+- 100% 复用 fish_audio_app 核心模块
+- 支持标准 HTTP 206 Partial Content Range 请求（长音频拖动更顺滑）
+- 支持持久化输出目录与跨会话历史索引 (history.json)
+- 支持分段合成句间停顿调节 (pause_ms) 与一键打包导出分轨 ZIP
+- 支持自定义 HTTP 代理配置
 """
 
 from __future__ import annotations
 
 import base64
 import copy
+import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import tempfile
 import threading
 import time
 import urllib.parse
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
@@ -47,6 +54,8 @@ from .script_parser import (
 )
 
 WEB_UI_DIR = Path(__file__).resolve().parent / "web_ui"
+DEFAULT_OUTPUT_DIR = Path.home() / "FishAudioStudio" / "outputs"
+RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 @dataclass
@@ -85,15 +94,47 @@ class StudioClip:
             "has_segments": bool(self.segment_files),
             "segment_count": len(self.segment_files),
             "audio_url": f"/api/audio/{self.clip_id}",
+            "segments_zip_url": f"/api/audio/{self.clip_id}/segments.zip"
+            if self.segment_files
+            else "",
         }
+
+    def to_storage_dict(self) -> dict[str, Any]:
+        data = self.to_public_dict()
+        data["file_path"] = self.file_path
+        data["segment_files"] = self.segment_files
+        return data
+
+    @classmethod
+    def from_storage_dict(cls, data: dict[str, Any]) -> Optional["StudioClip"]:
+        fpath = str(data.get("file_path", ""))
+        if not fpath or not os.path.exists(fpath):
+            return None
+        return cls(
+            clip_id=str(data.get("clip_id", "")),
+            timestamp=str(data.get("timestamp", "")),
+            model=str(data.get("model", "")),
+            voice_label=str(data.get("voice_label", "")),
+            audio_format=str(data.get("audio_format", "mp3")),
+            text_preview=str(data.get("text_preview", "")),
+            file_path=fpath,
+            size_bytes=int(data.get("size_bytes", 0)),
+            elapsed_sec=float(data.get("elapsed_sec", 0.0)),
+            duration_sec=float(data.get("duration_sec", 0.0)),
+            is_script=bool(data.get("is_script", False)),
+            raw_text=str(data.get("raw_text", "")),
+            payload_snapshot=dict(data.get("payload_snapshot") or {}),
+            role_voices_snapshot=dict(data.get("role_voices_snapshot") or {}),
+            segment_files=list(data.get("segment_files") or []),
+        )
 
 
 class StudioState:
-    """工作站运行时状态（线程安全）。"""
+    """工作站运行时状态（线程安全，支持持久化输出目录与跨会话历史）。"""
 
     def __init__(self) -> None:
         self.client = FishAudioClient()
-        self.temp_dir = Path(tempfile.mkdtemp(prefix="fish_studio_"))
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="fish_studio_tmp_"))
         self.lock = threading.Lock()
         self.clip_seq = 0
         self.clips: dict[str, StudioClip] = {}
@@ -109,7 +150,68 @@ class StudioState:
             "req_id": 0,
         }
         self._gen_start_ts = 0.0
-        self.add_log(f"Fish Studio 后端已就绪 | API: {TTS_ENDPOINT}")
+
+        cfg = load_config()
+        self.persist_history = bool(cfg.get("persist_history", True))
+        self.output_dir = Path(
+            str(cfg.get("output_dir") or DEFAULT_OUTPUT_DIR)
+        ).expanduser()
+        self.proxy_url = str(cfg.get("proxy_url", "")).strip()
+
+        if self.persist_history:
+            self._load_persisted_history()
+        self.add_log(
+            f"Fish Studio 后端已就绪 | 输出目录: {self.output_dir} | API: {TTS_ENDPOINT}"
+        )
+
+    def _history_index_path(self) -> Path:
+        return self.output_dir / "history.json"
+
+    def _load_persisted_history(self) -> None:
+        idx_path = self._history_index_path()
+        if not idx_path.exists():
+            return
+        try:
+            items = json.loads(idx_path.read_text(encoding="utf-8"))
+            if not isinstance(items, list):
+                return
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                clip = StudioClip.from_storage_dict(item)
+                if clip and clip.clip_id:
+                    self.clips[clip.clip_id] = clip
+                    self.history_order.append(clip.clip_id)
+        except Exception:
+            pass
+
+    def save_persisted_history(self) -> None:
+        if not self.persist_history:
+            return
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            with self.lock:
+                payload = [
+                    self.clips[cid].to_storage_dict()
+                    for cid in self.history_order[:120]
+                    if cid in self.clips
+                ]
+            tmp = self._history_index_path().with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            os.replace(tmp, self._history_index_path())
+        except Exception:
+            pass
+
+    def update_runtime_settings(self, cfg: dict[str, Any]) -> None:
+        with self.lock:
+            self.persist_history = bool(cfg.get("persist_history", True))
+            out_str = str(cfg.get("output_dir") or "").strip()
+            self.output_dir = (
+                Path(out_str).expanduser() if out_str else DEFAULT_OUTPUT_DIR
+            )
+            self.proxy_url = str(cfg.get("proxy_url", "")).strip()
 
     def add_log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -118,14 +220,22 @@ class StudioState:
             if len(self.logs) > 300:
                 self.logs = self.logs[-300:]
 
-    def next_temp_file(self, prefix: str, ext: str) -> Path:
+    def next_audio_file(self, prefix: str, ext: str, temporary: bool = False) -> Path:
         with self.lock:
             self.clip_seq += 1
             seq = self.clip_seq
+            base_dir = (
+                self.temp_dir
+                if (temporary or not self.persist_history)
+                else self.output_dir
+            )
+        base_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
-        return self.temp_dir / f"{prefix}_{ts}_{seq:03d}.{ext}"
+        safe_prefix = "".join(ch if ch not in r'\/:*?"<>|' else "_" for ch in prefix)
+        return base_dir / f"{safe_prefix}_{ts}_{seq:03d}.{ext}"
 
     def cleanup(self) -> None:
+        self.save_persisted_history()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
 
@@ -134,7 +244,6 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # 静默标准 HTTP 访问日志，避免控制台刷屏
             return
 
         def _send_json(self, data: Any, status: int = 200) -> None:
@@ -152,11 +261,43 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
             content_type: str,
             status: int = 200,
             download_name: Optional[str] = None,
+            support_range: bool = False,
         ) -> None:
+            total = len(raw)
+            range_hdr = self.headers.get("Range", "").strip() if support_range else ""
+            if support_range and range_hdr and not download_name:
+                m = RANGE_RE.match(range_hdr)
+                if m:
+                    start_s, end_s = m.group(1), m.group(2)
+                    if start_s == "" and end_s != "":
+                        suffix_len = int(end_s)
+                        start = max(0, total - suffix_len)
+                        end = total - 1
+                    else:
+                        start = int(start_s) if start_s else 0
+                        end = int(end_s) if end_s else total - 1
+                    if start >= total or start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    end = min(end, total - 1)
+                    chunk = raw[start : end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(total))
+            if support_range:
+                self.send_header("Accept-Ranges", "bytes")
             if download_name:
                 encoded = urllib.parse.quote(download_name)
                 self.send_header(
@@ -179,15 +320,12 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                 return True
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
-            if qs.get("token", [""])[0] == session_token:
-                return True
-            return False
+            return qs.get("token", [""])[0] == session_token
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
 
-            # 静态页面与资源
             if path in ("/", "/index.html"):
                 self._serve_index()
                 return
@@ -203,6 +341,9 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                 cfg = load_config()
                 if not cfg.get("api_key") and os.environ.get("FISH_API_KEY"):
                     cfg["api_key"] = os.environ["FISH_API_KEY"]
+                cfg.setdefault("output_dir", str(DEFAULT_OUTPUT_DIR))
+                cfg.setdefault("persist_history", True)
+                cfg.setdefault("proxy_url", "")
                 with state.lock:
                     history = [
                         state.clips[cid].to_public_dict()
@@ -250,6 +391,34 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                 self._send_json({"status": st, "logs": logs})
                 return
 
+            if path.startswith("/api/audio/") and path.endswith("/segments.zip"):
+                clip_id = (
+                    path.removeprefix("/api/audio/")
+                    .removesuffix("/segments.zip")
+                    .strip("/")
+                )
+                with state.lock:
+                    clip = state.clips.get(clip_id)
+                if not clip or not clip.segment_files:
+                    self._send_json({"error": "没有可导出的分轨文件"}, status=404)
+                    return
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for seg in clip.segment_files:
+                        src = seg.get("path", "")
+                        lbl = seg.get("label", "segment")
+                        if src and os.path.exists(src):
+                            safe_lbl = "".join(
+                                ch if ch not in r'\/:*?"<>|' else "_" for ch in lbl
+                            )
+                            zf.write(src, arcname=f"{safe_lbl}.{clip.audio_format}")
+                self._send_bytes(
+                    buf.getvalue(),
+                    "application/zip",
+                    download_name=f"fish_segments_{clip.timestamp.replace(':', '')}.zip",
+                )
+                return
+
             if path.startswith("/api/audio/"):
                 clip_id = path.removeprefix("/api/audio/").strip("/")
                 qs = urllib.parse.parse_qs(parsed.query)
@@ -266,7 +435,9 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     if as_download
                     else None
                 )
-                self._send_bytes(raw, ctype, download_name=dl_name)
+                self._send_bytes(
+                    raw, ctype, download_name=dl_name, support_range=True
+                )
                 return
 
             if path.startswith("/api/preview-audio/"):
@@ -278,7 +449,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     return
                 raw = Path(fpath).read_bytes()
                 ctype = mimetypes.guess_type(fpath)[0] or "audio/mpeg"
-                self._send_bytes(raw, ctype)
+                self._send_bytes(raw, ctype, support_range=True)
                 return
 
             self._send_json({"error": "接口不存在"}, status=HTTPStatus.NOT_FOUND)
@@ -300,6 +471,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
             if path == "/api/config":
                 try:
                     save_config(body)
+                    state.update_runtime_settings(body)
                     self._send_json({"ok": True})
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=500)
@@ -346,6 +518,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                         os.remove(clip.file_path)
                     except Exception:
                         pass
+                state.save_persisted_history()
                 self._send_json({"ok": True})
                 return
 
@@ -381,6 +554,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
             if not api_key:
                 self._send_json({"error": "请先在设置页填入 Fish Audio API Key。"}, status=400)
                 return
+            proxy = str(body.get("proxy_url", state.proxy_url)).strip()
             title = str(body.get("title", ""))
             only_self = bool(body.get("only_self", False))
             page = int(body.get("page", 1))
@@ -399,6 +573,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     page_size=page_size,
                     sort_by=sort_by,
                     language=language,
+                    proxy_url=proxy,
                 )
                 normalized = []
                 for item in items:
@@ -436,12 +611,15 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
         def _handle_voice_preview(self, body: dict[str, Any]) -> None:
             url = str(body.get("sample_url", "")).strip()
             api_key = str(body.get("api_key", "")).strip()
+            proxy = str(body.get("proxy_url", state.proxy_url)).strip()
             if not url:
                 self._send_json({"error": "该音色未提供试听样例。"}, status=400)
                 return
             try:
-                data, ext = state.client.download_audio_url(url, api_key=api_key)
-                fpath = state.next_temp_file("preview", ext)
+                data, ext = state.client.download_audio_url(
+                    url, api_key=api_key, proxy_url=proxy
+                )
+                fpath = state.next_audio_file("preview", ext, temporary=True)
                 fpath.write_bytes(data)
                 pid = f"pv_{secrets.token_hex(6)}"
                 with state.lock:
@@ -476,8 +654,10 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                 self._send_json({"error": "请先在设置页填入 Fish Audio API Key。"}, status=400)
                 return
 
+            proxy = str(body.get("proxy_url", state.proxy_url)).strip()
             mode = str(body.get("mode", "single"))  # single | script
             script_synth_mode = str(body.get("script_synth_mode", "native"))
+            pause_ms = max(0, min(2000, int(body.get("pause_ms", 250))))
             model = str(body.get("model", DEFAULT_PARAMS["model"]))
             audio_format = str(body.get("format", DEFAULT_PARAMS["format"]))
             params = body.get("params") or {}
@@ -594,7 +774,8 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     ref_id = str(body.get("reference_id", "")).strip()
                     if ref_id:
                         payload["reference_id"] = ref_id
-                    voice_label = ref_id[:8] if ref_id else "默认音色"
+                    custom_lbl = str(body.get("voice_label", "")).strip()
+                    voice_label = custom_lbl or (ref_id[:8] if ref_id else "默认音色")
                 text_preview = raw_text.replace("\n", " ")[:28]
 
             with state.lock:
@@ -629,7 +810,9 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     total_n = len(segments)
                     for idx, (role, utterance) in enumerate(segments, start=1):
                         if _is_cancelled():
-                            self._send_json({"error": "请求已取消", "cancelled": True}, status=499)
+                            self._send_json(
+                                {"error": "请求已取消", "cancelled": True}, status=499
+                            )
                             return
                         with state.lock:
                             state.gen_status["stage"] = (
@@ -644,11 +827,12 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                             payload=seg_payload,
                             on_bytes_received=_on_bytes,
                             is_cancelled=_is_cancelled,
+                            proxy_url=proxy,
                         )
                         total_elapsed += seg_elapsed
                         seg_chunks.append(seg_bytes)
-                        seg_path = state.next_temp_file(
-                            f"seg_{idx:02d}_{role}", audio_format
+                        seg_path = state.next_audio_file(
+                            f"seg_{idx:02d}_{role}", audio_format, temporary=False
                         )
                         seg_path.write_bytes(seg_bytes)
                         seg_meta.append(
@@ -656,7 +840,9 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                         )
                     with state.lock:
                         state.gen_status["stage"] = "正在合并音频..."
-                    audio_bytes = merge_audio_bytes(seg_chunks, audio_format)
+                    audio_bytes = merge_audio_bytes(
+                        seg_chunks, audio_format, pause_ms=pause_ms
+                    )
                     elapsed = total_elapsed
                 else:
                     audio_bytes, _hdr, elapsed = state.client.synthesize_tts(
@@ -665,13 +851,16 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                         payload=payload,
                         on_bytes_received=_on_bytes,
                         is_cancelled=_is_cancelled,
+                        proxy_url=proxy,
                     )
 
                 if _is_cancelled():
-                    self._send_json({"error": "请求已取消", "cancelled": True}, status=499)
+                    self._send_json(
+                        {"error": "请求已取消", "cancelled": True}, status=499
+                    )
                     return
 
-                out_path = state.next_temp_file(
+                out_path = state.next_audio_file(
                     "script" if mode == "script" else "tts", audio_format
                 )
                 out_path.write_bytes(audio_bytes)
@@ -701,6 +890,7 @@ def _make_handler(state: StudioState, session_token: str) -> type[BaseHTTPReques
                     state.history_order.insert(0, clip_id)
                     state.gen_status["running"] = False
                     state.gen_status["stage"] = f"合成完成 ({elapsed:.2f}s)"
+                state.save_persisted_history()
 
                 state.add_log(
                     f"合成成功! 耗时 {elapsed:.2f}s | {len(audio_bytes)/1024:.1f} KB"

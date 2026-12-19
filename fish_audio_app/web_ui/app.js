@@ -4,6 +4,8 @@
   const state = {
     view: "single",
     scriptUiMode: "text",
+    voiceTab: "online",
+    onlineVoices: [],
     constants: null,
     config: {},
     favorites: {},
@@ -19,6 +21,8 @@
     isGenerating: false,
     pollTimer: null,
     peaks: [],
+    scrubbing: false,
+    hoverRatio: -1,
   };
 
   const ROLE_COLORS = ["#38BDF8", "#A78BFA", "#34D399", "#FB7185", "#FBBF24", "#60A5FA"];
@@ -27,6 +31,15 @@
   const audioEl = $("audioEl");
   const canvas = $("waveformCanvas");
   const ctx = canvas.getContext("2d");
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   async function apiGet(path) {
     const res = await fetch(path, { headers: { "X-Studio-Token": TOKEN } });
@@ -78,7 +91,7 @@
     });
   }
 
-  // ---------------- 波形绘制与播放 ----------------
+  // ---------------- 波形绘制、拖动搓碟与悬停气泡 ----------------
   function drawWaveform(progress = 0) {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
@@ -91,7 +104,9 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const bars = state.peaks.length ? state.peaks : Array.from({ length: 72 }, (_, i) => 0.12 + 0.08 * Math.sin(i * 0.5));
+    const bars = state.peaks.length
+      ? state.peaks
+      : Array.from({ length: 72 }, (_, i) => 0.12 + 0.08 * Math.sin(i * 0.5));
     const count = bars.length;
     const gap = 2;
     const barW = Math.max(2, (w - gap * (count - 1)) / count);
@@ -113,6 +128,17 @@
       ctx.beginPath();
       ctx.roundRect(x, y, barW, bh, 2);
       ctx.fill();
+    }
+
+    // 悬停竖线指示
+    if (state.hoverRatio >= 0 && state.hoverRatio <= 1 && audioEl.duration) {
+      const hx = state.hoverRatio * w;
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.75)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(hx, 2);
+      ctx.lineTo(hx, h - 2);
+      ctx.stroke();
     }
   }
 
@@ -160,7 +186,7 @@
       try {
         await audioEl.play();
       } catch {
-        // 浏览器自动播放策略拦截时由用户手动点击
+        // 自动播放受限时等待用户点击
       }
     }
   }
@@ -168,6 +194,7 @@
   function selectClip(clip, autoplay = false) {
     state.currentClip = clip;
     $("downloadAudioBtn").disabled = false;
+    $("downloadSegmentsBtn").classList.toggle("hidden", !clip.has_segments);
     const sub = `${clip.model} · ${clip.voice_label} · ${clip.audio_format.toUpperCase()} · ${(clip.size_bytes / 1024).toFixed(1)} KB`;
     loadAndPlayUrl(clip.audio_url, clip.text_preview || "生成音频", sub, autoplay);
     renderHistory();
@@ -180,6 +207,7 @@
     drawWaveform(1);
   });
   audioEl.addEventListener("timeupdate", () => {
+    if (state.scrubbing) return;
     const dur = audioEl.duration || 0;
     const cur = audioEl.currentTime || 0;
     $("curTimeLabel").textContent = formatMMSS(cur);
@@ -190,12 +218,59 @@
     $("durTimeLabel").textContent = formatMMSS(audioEl.duration || 0);
   });
 
-  canvas.addEventListener("click", (e) => {
-    if (!audioEl.duration) return;
+  function ratioFromEvent(e) {
     const rect = canvas.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  }
+
+  function updateWaveTooltip(ratio) {
+    const tip = $("waveTooltip");
+    if (!audioEl.duration || ratio < 0) {
+      tip.classList.add("hidden");
+      return;
+    }
+    tip.textContent = formatMMSS(ratio * audioEl.duration);
+    tip.style.left = `${ratio * 100}%`;
+    tip.classList.remove("hidden");
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!audioEl.duration) return;
+    state.scrubbing = true;
+    canvas.setPointerCapture(e.pointerId);
+    const ratio = ratioFromEvent(e);
     audioEl.currentTime = ratio * audioEl.duration;
+    $("curTimeLabel").textContent = formatMMSS(audioEl.currentTime);
     drawWaveform(ratio);
+    updateWaveTooltip(ratio);
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const ratio = ratioFromEvent(e);
+    state.hoverRatio = ratio;
+    if (state.scrubbing && audioEl.duration) {
+      audioEl.currentTime = ratio * audioEl.duration;
+      $("curTimeLabel").textContent = formatMMSS(audioEl.currentTime);
+      drawWaveform(ratio);
+    } else {
+      const dur = audioEl.duration || 0;
+      drawWaveform(dur > 0 ? audioEl.currentTime / dur : 0);
+    }
+    updateWaveTooltip(ratio);
+  });
+
+  canvas.addEventListener("pointerup", (e) => {
+    if (state.scrubbing) {
+      state.scrubbing = false;
+      canvas.releasePointerCapture(e.pointerId);
+    }
+  });
+
+  canvas.addEventListener("pointerleave", () => {
+    state.hoverRatio = -1;
+    $("waveTooltip").classList.add("hidden");
+    const dur = audioEl.duration || 0;
+    drawWaveform(dur > 0 ? audioEl.currentTime / dur : 0);
   });
 
   $("playPauseBtn").addEventListener("click", () => {
@@ -222,12 +297,21 @@
     toast("已开始下载音频文件", "success");
   });
 
+  $("downloadSegmentsBtn").addEventListener("click", () => {
+    if (!state.currentClip || !state.currentClip.segments_zip_url) return;
+    const url = `${state.currentClip.segments_zip_url}?token=${encodeURIComponent(TOKEN)}`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.click();
+    toast("已开始打包下载分轨 ZIP", "success");
+  });
+
   // ---------------- 导航与主题 ----------------
   const VIEW_TITLES = {
     single: "单人配音工作室",
     script: "多角色剧本配音",
     voices: "Fish Audio 音色库",
-    history: "会话生成历史",
+    history: "生成历史",
     settings: "设置与调试日志",
   };
 
@@ -247,10 +331,7 @@
   });
 
   $("jumpVoicesBtn").addEventListener("click", () => switchView("voices"));
-
-  $("toggleParamsBtn").addEventListener("click", () => {
-    $("paramsDrawer").classList.toggle("hidden");
-  });
+  $("toggleParamsBtn").addEventListener("click", () => $("paramsDrawer").classList.toggle("hidden"));
 
   $("themeToggleBtn").addEventListener("click", () => {
     const cur = document.documentElement.dataset.theme;
@@ -274,6 +355,9 @@
     return {
       remember_key: $("rememberKeyCheck").checked,
       api_key: $("rememberKeyCheck").checked ? $("apiKeyInput").value.trim() : "",
+      persist_history: $("persistHistoryCheck").checked,
+      output_dir: $("outputDirInput").value.trim(),
+      proxy_url: $("proxyUrlInput").value.trim(),
       theme: document.documentElement.dataset.theme,
       model: $("modelSelect").value,
       format: $("formatSelect").value,
@@ -290,6 +374,7 @@
       chunk_length: parseInt($("chunkRange").value, 10),
       reference_id: $("singleRefIdInput").value.trim(),
       script_synth_mode: synthRadio ? synthRadio.value : "native",
+      pause_ms: parseInt($("pauseMsSelect").value, 10),
       single_text: $("singleTextInput").value,
       script_text: $("scriptTextInput").value,
       role_voices: state.roleVoices,
@@ -313,6 +398,7 @@
 
   function refreshFavoritesUI() {
     const keys = Object.keys(state.favorites);
+    $("favTabCount").textContent = String(keys.length);
     const sSel = $("singleFavSelect");
     const rSel = $("roleFavPick");
     sSel.innerHTML = `<option value="">★ 收藏夹 (${keys.length})</option>`;
@@ -328,6 +414,7 @@
       o2.textContent = label;
       rSel.appendChild(o2);
     });
+    if (state.voiceTab === "favorites") renderFavoriteCards();
   }
 
   $("singleFavSelect").addEventListener("change", (e) => {
@@ -355,7 +442,7 @@
     $("bitrateSelect").disabled = $("formatSelect").value !== "mp3";
   }
 
-  ["speedRange", "volumeRange", "tempRange", "topPRange", "chunkRange", "formatSelect"].forEach((id) => {
+  ["speedRange", "volumeRange", "tempRange", "topPRange", "chunkRange", "formatSelect", "pauseMsSelect"].forEach((id) => {
     $(id).addEventListener("input", () => {
       syncSliderLabels();
       saveConfigSoon();
@@ -485,7 +572,7 @@
       const chip = document.createElement("div");
       chip.className = `cast-chip ${state.selectedRole === role ? "active" : ""}`;
       const color = ROLE_COLORS[idx % ROLE_COLORS.length];
-      chip.innerHTML = `<span class="cast-dot" style="background:${color}"></span><strong>${role}</strong><span class="muted">${vid ? vid.slice(0, 8) + "…" : "未配置"}</span>`;
+      chip.innerHTML = `<span class="cast-dot" style="background:${color}"></span><strong>${escapeHtml(role)}</strong><span class="muted">${vid ? escapeHtml(vid.slice(0, 8)) + "…" : "未配置"}</span>`;
       chip.title = note || vid || "未配置音色";
       chip.addEventListener("click", () => {
         state.selectedRole = role;
@@ -549,7 +636,7 @@
     }
   });
 
-  // 可视化对话卡片模式
+  // 可视化对话卡片模式（支持单句试听/重生成 + 上下排序）
   function scriptToLines() {
     const lines = [];
     $("scriptTextInput").value.split(/\r?\n/).forEach((raw) => {
@@ -577,6 +664,50 @@
     saveConfigSoon();
   }
 
+  async function previewSingleDialogueLine(role, text, triggerBtn) {
+    if (state.isGenerating) return toast("当前正在合成，请稍候", "error");
+    const apiKey = $("apiKeyInput").value.trim();
+    if (!apiKey) {
+      toast("请先在「设置与日志」填入 API Key", "error");
+      switchView("settings");
+      return;
+    }
+    const rv = state.roleVoices[role];
+    const refId = rv ? rv[0] : "";
+    if (!refId) {
+      toast(`角色「${role}」尚未配置音色 ID`, "error");
+      return;
+    }
+    if (!text.trim()) return toast("该行台词为空", "error");
+
+    triggerBtn.disabled = true;
+    const origTxt = triggerBtn.textContent;
+    triggerBtn.textContent = "…";
+    try {
+      const res = await apiPost("/api/synthesize", {
+        api_key: apiKey,
+        proxy_url: $("proxyUrlInput").value.trim(),
+        mode: "single",
+        model: $("modelSelect").value,
+        format: $("formatSelect").value,
+        text: text.trim(),
+        reference_id: refId,
+        voice_label: `单句:${role}`,
+        params: collectParamsObj(),
+      });
+      if (res.clip) {
+        state.history.unshift(res.clip);
+        selectClip(res.clip, true);
+        toast(`单句试听完成（${role}）`, "success");
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origTxt;
+    }
+  }
+
   function renderDialogueCards() {
     const wrap = $("dialogueCardsContainer");
     const lines = scriptToLines();
@@ -588,6 +719,7 @@
     lines.forEach((line, idx) => {
       const item = document.createElement("div");
       item.className = "dialogue-item";
+
       const sel = document.createElement("select");
       roles.forEach((r) => {
         const o = document.createElement("option");
@@ -596,30 +728,74 @@
         if (r === line.role) o.selected = true;
         sel.appendChild(o);
       });
+
       const inp = document.createElement("input");
       inp.type = "text";
       inp.value = line.text;
+
+      const playLineBtn = document.createElement("button");
+      playLineBtn.className = "btn btn-ghost btn-sm";
+      playLineBtn.textContent = "▶";
+      playLineBtn.title = "单句试听 / 重新生成这一句";
+
+      const upBtn = document.createElement("button");
+      upBtn.className = "btn btn-ghost btn-sm";
+      upBtn.textContent = "↑";
+      upBtn.title = "上移";
+      upBtn.disabled = idx === 0;
+
+      const downBtn = document.createElement("button");
+      downBtn.className = "btn btn-ghost btn-sm";
+      downBtn.textContent = "↓";
+      downBtn.title = "下移";
+      downBtn.disabled = idx === lines.length - 1;
+
       const del = document.createElement("button");
       del.className = "btn btn-ghost btn-sm";
       del.textContent = "✕";
+      del.title = "删除该句";
 
       sel.addEventListener("change", syncCardsToScript);
       inp.addEventListener("input", syncCardsToScript);
+      playLineBtn.addEventListener("click", () =>
+        previewSingleDialogueLine(sel.value, inp.value, playLineBtn)
+      );
+      upBtn.addEventListener("click", () => {
+        if (idx > 0) {
+          const arr = scriptToLines();
+          [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+          $("scriptTextInput").value = arr.map((x) => `${x.role}：${x.text}`).join("\n");
+          renderDialogueCards();
+          saveConfigSoon();
+        }
+      });
+      downBtn.addEventListener("click", () => {
+        const arr = scriptToLines();
+        if (idx < arr.length - 1) {
+          [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
+          $("scriptTextInput").value = arr.map((x) => `${x.role}：${x.text}`).join("\n");
+          renderDialogueCards();
+          saveConfigSoon();
+        }
+      });
       del.addEventListener("click", () => {
         item.remove();
         syncCardsToScript();
+        renderDialogueCards();
       });
 
-      item.append(sel, inp, del);
+      item.append(sel, inp, playLineBtn, upBtn, downBtn, del);
       wrap.appendChild(item);
     });
   }
 
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
+  document.querySelectorAll(".seg-btn[data-script-ui]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.scriptUi;
       state.scriptUiMode = mode;
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".seg-btn[data-script-ui]").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
       if (mode === "cards") {
         $("scriptTextInput").classList.add("hidden");
         $("dialogueCardsContainer").classList.remove("hidden");
@@ -705,7 +881,24 @@
     toast("已导出剧本工程 (.json)", "success");
   });
 
-  // ---------------- 音色库卡片 ----------------
+  // ---------------- 音色库（在线发现 + 我的收藏） ----------------
+  document.querySelectorAll(".seg-btn[data-voice-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.voiceTab = btn.dataset.voiceTab;
+      document.querySelectorAll(".seg-btn[data-voice-tab]").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+      if (state.voiceTab === "favorites") {
+        $("onlineSearchControls").classList.add("hidden");
+        $("voiceResultSummary").textContent = `已收藏 ${Object.keys(state.favorites).length} 个常用音色`;
+        renderFavoriteCards();
+      } else {
+        $("onlineSearchControls").classList.remove("hidden");
+        renderVoiceGrid(state.onlineVoices);
+      }
+    });
+  });
+
   async function fetchVoices(page = 1) {
     const apiKey = $("apiKeyInput").value.trim();
     if (!apiKey) {
@@ -717,6 +910,7 @@
     try {
       const data = await apiPost("/api/voices", {
         api_key: apiKey,
+        proxy_url: $("proxyUrlInput").value.trim(),
         title: $("voiceSearchInput").value.trim(),
         language: $("voiceLangSelect").value,
         sort_by: $("voiceSortSelect").value,
@@ -726,17 +920,67 @@
       });
       state.voicePage = data.page;
       state.voiceTotal = data.total;
+      state.onlineVoices = data.items || [];
       const totalPages = Math.max(1, Math.ceil(data.total / state.voicePageSize));
       $("voicePageText").textContent = `${data.page} / ${totalPages}`;
       $("voicePrevBtn").disabled = data.page <= 1;
       $("voiceNextBtn").disabled = data.page >= totalPages;
-      $("voiceResultSummary").textContent = `共找到约 ${data.total} 个音色，当前显示 ${data.items.length} 个`;
-      renderVoiceGrid(data.items);
+      $("voiceResultSummary").textContent = `共找到约 ${data.total} 个音色，当前显示 ${state.onlineVoices.length} 个`;
+      if (state.voiceTab === "online") renderVoiceGrid(state.onlineVoices);
     } catch (err) {
       toast(err.message, "error");
     } finally {
       $("searchVoicesBtn").disabled = false;
     }
+  }
+
+  function renderFavoriteCards() {
+    const grid = $("voiceGrid");
+    const entries = Object.entries(state.favorites);
+    if (!entries.length) {
+      grid.innerHTML = `<div class="empty-state"><div class="empty-icon">⭐</div><p>暂无收藏音色</p><span class="muted">在「在线发现」中点击音色卡片的 ☆ 收藏按钮即可加入这里</span></div>`;
+      return;
+    }
+    grid.innerHTML = "";
+    entries.forEach(([label, vid]) => {
+      const card = document.createElement("div");
+      card.className = "voice-card";
+      card.innerHTML = `
+        <div class="vc-top">
+          <div class="vc-title">${escapeHtml(label)}</div>
+          <button class="btn btn-ghost btn-sm unfav-btn">✕ 移除</button>
+        </div>
+        <div class="vc-badges"><span class="vc-badge">${escapeHtml(vid.slice(0, 12))}…</span></div>
+        <div class="vc-actions">
+          <button class="btn btn-primary btn-sm use-single-btn">设为单人</button>
+          <button class="btn btn-ghost btn-sm use-role-btn">填给当前角色</button>
+          <button class="btn btn-ghost btn-sm copy-id-btn">复制 ID</button>
+        </div>
+      `;
+      card.querySelector(".unfav-btn").addEventListener("click", () => {
+        delete state.favorites[label];
+        refreshFavoritesUI();
+        saveConfigSoon();
+        toast(`已移除收藏：${label}`);
+      });
+      card.querySelector(".use-single-btn").addEventListener("click", () => {
+        $("singleRefIdInput").value = vid;
+        saveConfigSoon();
+        switchView("single");
+        toast(`单人音色已设为：${label}`, "success");
+      });
+      card.querySelector(".use-role-btn").addEventListener("click", () => {
+        $("roleVoiceIdInput").value = vid;
+        $("roleNoteInput").value = label;
+        switchView("script");
+        toast(`已填入角色音色输入框：${label}`, "success");
+      });
+      card.querySelector(".copy-id-btn").addEventListener("click", () => {
+        navigator.clipboard?.writeText(vid);
+        toast("已复制音色 ID", "success");
+      });
+      grid.appendChild(card);
+    });
   }
 
   function renderVoiceGrid(items) {
@@ -751,19 +995,21 @@
       card.className = "voice-card";
       const label = `${v.title} (${v.id.slice(0, 8)}...)`;
       const isFav = Object.values(state.favorites).includes(v.id);
-      const langs = (v.languages || []).map((l) => `<span class="vc-badge">${l}</span>`).join("");
+      const langs = (v.languages || [])
+        .map((l) => `<span class="vc-badge">${escapeHtml(l)}</span>`)
+        .join("");
 
       card.innerHTML = `
         <div class="vc-top">
-          <div class="vc-title">${v.title}</div>
+          <div class="vc-title">${escapeHtml(v.title)}</div>
           <button class="btn btn-ghost btn-sm fav-btn">${isFav ? "★ 已收藏" : "☆ 收藏"}</button>
         </div>
-        <div class="vc-badges">${langs}<span class="vc-badge">${v.id.slice(0, 8)}…</span></div>
-        <div class="vc-desc">${v.description || "暂无音色简介"}</div>
+        <div class="vc-badges">${langs}<span class="vc-badge">${escapeHtml(v.id.slice(0, 8))}…</span></div>
+        <div class="vc-desc">${escapeHtml(v.description || "暂无音色简介")}</div>
         <div class="vc-actions">
           <button class="btn btn-ghost btn-sm preview-btn" ${v.sample_url ? "" : "disabled"}>▶ 试听</button>
           <button class="btn btn-primary btn-sm use-single-btn">设为单人</button>
-          <button class="btn btn-ghost btn-sm use-role-btn">填给当前角色</button>
+          <button class="btn btn-ghost btn-sm use-role-btn">填给角色</button>
         </div>
       `;
 
@@ -790,6 +1036,7 @@
           const res = await apiPost("/api/voice-preview", {
             sample_url: v.sample_url,
             api_key: $("apiKeyInput").value.trim(),
+            proxy_url: $("proxyUrlInput").value.trim(),
           });
           await loadAndPlayUrl(res.audio_url, `试听: ${v.title}`, `音色 ID: ${v.id}`, true);
         } catch (err) {
@@ -834,20 +1081,32 @@
     state.history.forEach((clip) => {
       const row = document.createElement("div");
       row.className = `history-row ${state.currentClip && state.currentClip.clip_id === clip.clip_id ? "active" : ""}`;
+      const segBtnHtml = clip.has_segments
+        ? `<button class="btn btn-ghost btn-sm seg-h" title="打包下载分轨 ZIP">📦 分轨</button>`
+        : "";
       row.innerHTML = `
         <div class="hr-info">
-          <div class="hr-title">${clip.text_preview}</div>
-          <div class="hr-meta">[${clip.timestamp}] ${clip.model} · ${clip.voice_label} · ${clip.audio_format.toUpperCase()} · ${formatMMSS(clip.duration_sec)} · ${(clip.size_bytes / 1024).toFixed(1)} KB</div>
+          <div class="hr-title">${escapeHtml(clip.text_preview)}</div>
+          <div class="hr-meta">[${escapeHtml(clip.timestamp)}] ${escapeHtml(clip.model)} · ${escapeHtml(clip.voice_label)} · ${escapeHtml(clip.audio_format.toUpperCase())} · ${formatMMSS(clip.duration_sec)} · ${(clip.size_bytes / 1024).toFixed(1)} KB</div>
         </div>
         <div class="btn-group">
           <button class="btn btn-ghost btn-sm play-h">▶ 播放</button>
           <button class="btn btn-ghost btn-sm restore-h">↺ 回填参数</button>
-          <button class="btn btn-ghost btn-sm dl-h">⬇</button>
-          <button class="btn btn-ghost btn-sm del-h">✕</button>
+          ${segBtnHtml}
+          <button class="btn btn-ghost btn-sm dl-h" title="下载音频">⬇</button>
+          <button class="btn btn-ghost btn-sm del-h" title="删除">✕</button>
         </div>
       `;
       row.querySelector(".play-h").addEventListener("click", () => selectClip(clip, true));
       row.querySelector(".restore-h").addEventListener("click", () => restoreFromClip(clip));
+      const segBtn = row.querySelector(".seg-h");
+      if (segBtn) {
+        segBtn.addEventListener("click", () => {
+          const a = document.createElement("a");
+          a.href = `${clip.segments_zip_url}?token=${encodeURIComponent(TOKEN)}`;
+          a.click();
+        });
+      }
       row.querySelector(".dl-h").addEventListener("click", () => {
         const a = document.createElement("a");
         a.href = `${clip.audio_url}?download=1&token=${encodeURIComponent(TOKEN)}`;
@@ -897,6 +1156,21 @@
   }
 
   // ---------------- 合成主流程 ----------------
+  function collectParamsObj() {
+    return {
+      mp3_bitrate: $("bitrateSelect").value,
+      sample_rate: $("sampleRateSelect").value,
+      latency: $("latencySelect").value,
+      normalize: $("normalizeCheck").checked,
+      seed: $("seedInput").value.trim(),
+      speed: parseFloat($("speedRange").value),
+      volume: parseFloat($("volumeRange").value),
+      temperature: parseFloat($("tempRange").value),
+      top_p: parseFloat($("topPRange").value),
+      chunk_length: parseInt($("chunkRange").value, 10),
+    };
+  }
+
   function startStatusPolling() {
     clearInterval(state.pollTimer);
     state.pollTimer = setInterval(async () => {
@@ -906,12 +1180,8 @@
           const kb = res.status.bytes > 0 ? ` · ${(res.status.bytes / 1024).toFixed(1)} KB` : "";
           $("generateBtnText").textContent = `${res.status.stage} (${res.status.elapsed}s${kb})`;
         }
-        if (res.logs) {
-          $("logConsole").textContent = res.logs.join("\n");
-        }
-      } catch {
-        // ignore
-      }
+        if (res.logs) $("logConsole").textContent = res.logs.join("\n");
+      } catch {}
     }, 300);
   }
 
@@ -928,8 +1198,10 @@
     const synthRadio = document.querySelector('input[name="scriptSynthMode"]:checked');
     const payload = {
       api_key: apiKey,
+      proxy_url: $("proxyUrlInput").value.trim(),
       mode,
       script_synth_mode: synthRadio ? synthRadio.value : "native",
+      pause_ms: parseInt($("pauseMsSelect").value, 10),
       model: $("modelSelect").value,
       format: $("formatSelect").value,
       text: $("singleTextInput").value,
@@ -939,18 +1211,7 @@
       ref_audio_text: $("refTextInput").value.trim(),
       script: $("scriptTextInput").value,
       role_voices: state.roleVoices,
-      params: {
-        mp3_bitrate: $("bitrateSelect").value,
-        sample_rate: $("sampleRateSelect").value,
-        latency: $("latencySelect").value,
-        normalize: $("normalizeCheck").checked,
-        seed: $("seedInput").value.trim(),
-        speed: parseFloat($("speedRange").value),
-        volume: parseFloat($("volumeRange").value),
-        temperature: parseFloat($("tempRange").value),
-        top_p: parseFloat($("topPRange").value),
-        chunk_length: parseInt($("chunkRange").value, 10),
-      },
+      params: collectParamsObj(),
     };
 
     state.isGenerating = true;
@@ -1051,6 +1312,9 @@
       }
       $("apiKeyInput").value = cfg.api_key || "";
       $("rememberKeyCheck").checked = cfg.remember_key !== false;
+      $("persistHistoryCheck").checked = cfg.persist_history !== false;
+      $("outputDirInput").value = cfg.output_dir || "";
+      $("proxyUrlInput").value = cfg.proxy_url || "";
       $("autoplayCheck").checked = cfg.autoplay !== false;
       $("modelSelect").value = cfg.model || c.defaults.model;
       $("formatSelect").value = cfg.format || c.defaults.format;
@@ -1064,6 +1328,7 @@
       $("tempRange").value = cfg.temperature ?? c.defaults.temperature;
       $("topPRange").value = cfg.top_p ?? c.defaults.top_p;
       $("chunkRange").value = cfg.chunk_length ?? c.defaults.chunk_length;
+      if (cfg.pause_ms !== undefined) $("pauseMsSelect").value = String(cfg.pause_ms);
       $("singleRefIdInput").value = cfg.reference_id || "";
       $("singleTextInput").value =
         cfg.single_text ||

@@ -177,7 +177,18 @@
               <div class="script-footer-row">
                 <div class="radio-group">
                   <label><input type="radio" name="scriptSynthMode" value="native" checked /> 原生多角色（单次请求）</label>
-                  <label><input type="radio" name="scriptSynthMode" value="segmented" /> 分段逐句合成并合并（适合长剧本）</label>
+                  <label><input type="radio" name="scriptSynthMode" value="segmented" /> 分段逐句合成并合并</label>
+                  <span class="pause-ctrl" title="分段逐句合并时每句之间的静音停顿">
+                    句间停顿:
+                    <select id="pauseMsSelect">
+                      <option value="0">0 ms</option>
+                      <option value="150">150 ms</option>
+                      <option value="250" selected>250 ms</option>
+                      <option value="400">400 ms</option>
+                      <option value="600">600 ms</option>
+                      <option value="800">800 ms</option>
+                    </select>
+                  </span>
                 </div>
                 <button class="btn btn-ghost btn-sm hidden" id="addDialogueLineBtn">＋ 新增一句台词</button>
               </div>
@@ -187,19 +198,29 @@
           <!-- 视图 3: 音色库 -->
           <section class="view" id="view-voices">
             <div class="card voice-search-card">
-              <div class="search-row">
-                <input type="text" id="voiceSearchInput" placeholder="输入关键词搜索 Fish Audio 音色库（按回车查询）..." />
-                <select id="voiceLangSelect"></select>
-                <select id="voiceSortSelect"></select>
-                <label class="checkbox-pill"><input type="checkbox" id="voiceOnlySelf" /> 仅我的</label>
-                <button class="btn btn-primary" id="searchVoicesBtn">搜索音色</button>
-              </div>
-              <div class="pager-row">
+              <div class="voice-tab-row">
+                <div class="segmented-control">
+                  <button class="seg-btn active" data-voice-tab="online">🌐 在线发现</button>
+                  <button class="seg-btn" data-voice-tab="favorites">★ 我的收藏 (<span id="favTabCount">0</span>)</button>
+                </div>
                 <span class="muted" id="voiceResultSummary">点击「搜索音色」浏览在线音色库</span>
-                <div class="btn-group">
-                  <button class="btn btn-ghost btn-sm" id="voicePrevBtn" disabled>◀ 上一页</button>
-                  <span class="page-indicator" id="voicePageText">1 / 1</span>
-                  <button class="btn btn-ghost btn-sm" id="voiceNextBtn" disabled>下一页 ▶</button>
+              </div>
+
+              <div id="onlineSearchControls">
+                <div class="search-row">
+                  <input type="text" id="voiceSearchInput" placeholder="输入关键词搜索 Fish Audio 音色库（按回车查询）..." />
+                  <select id="voiceLangSelect"></select>
+                  <select id="voiceSortSelect"></select>
+                  <label class="checkbox-pill"><input type="checkbox" id="voiceOnlySelf" /> 仅我的</label>
+                  <button class="btn btn-primary" id="searchVoicesBtn">搜索音色</button>
+                </div>
+                <div class="pager-row">
+                  <span class="muted">支持一键试听波形、收藏、直接分配给单人或剧本角色</span>
+                  <div class="btn-group">
+                    <button class="btn btn-ghost btn-sm" id="voicePrevBtn" disabled>◀ 上一页</button>
+                    <span class="page-indicator" id="voicePageText">1 / 1</span>
+                    <button class="btn btn-ghost btn-sm" id="voiceNextBtn" disabled>下一页 ▶</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -218,8 +239,8 @@
             <div class="card history-card">
               <div class="section-header">
                 <div>
-                  <strong>本次会话生成历史</strong>
-                  <span class="muted">支持直接回放、回填参数进行 A/B 对比与下载</span>
+                  <strong>生成历史</strong>
+                  <span class="muted">支持直接回放、回填参数对比、下载音频与分轨 ZIP</span>
                 </div>
               </div>
               <div class="history-list" id="historyList">
@@ -235,7 +256,7 @@
           <!-- 视图 5: 设置与日志 -->
           <section class="view" id="view-settings">
             <div class="card settings-card">
-              <h3>API 认证配置</h3>
+              <h3>API、存储与网络配置</h3>
               <div class="setting-row">
                 <label>Fish Audio API Key</label>
                 <div class="key-input-wrap">
@@ -243,10 +264,24 @@
                   <button class="btn btn-ghost btn-sm" id="toggleKeyVisBtn">显示</button>
                 </div>
               </div>
+              <div class="setting-grid-2">
+                <div class="setting-row">
+                  <label>音频输出与历史目录</label>
+                  <input type="text" id="outputDirInput" placeholder="默认: ~/FishAudioStudio/outputs" />
+                </div>
+                <div class="setting-row">
+                  <label>HTTP 代理地址（可选，留空直连）</label>
+                  <input type="text" id="proxyUrlInput" placeholder="可选，留空直连（填入本地代理地址）" />
+                </div>
+              </div>
               <div class="setting-row inline">
                 <label class="checkbox-pill">
                   <input type="checkbox" id="rememberKeyCheck" checked />
-                  记住 API Key（保存至本地 ~/.fish_audio_tester.json）
+                  记住 API Key（保存至 ~/.fish_audio_tester.json）
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="persistHistoryCheck" checked />
+                  跨会话保留生成历史与音频文件
                 </label>
                 <label class="checkbox-pill">
                   <input type="checkbox" id="autoplayCheck" checked />
@@ -255,7 +290,7 @@
               </div>
               <div class="setting-actions">
                 <button class="btn btn-primary" id="saveSettingsBtn">保存设置</button>
-                <span class="muted">获取 Key：https://fish.audio/zh-CN/app/</span>
+                <span class="muted">请在 Fish Audio 官网控制台获取 API Key</span>
               </div>
             </div>
 
@@ -352,7 +387,10 @@
 
         <div class="player-center">
           <span class="time-code" id="curTimeLabel">00:00</span>
-          <canvas id="waveformCanvas" width="460" height="44" title="点击或拖动波形跳转进度"></canvas>
+          <div class="waveform-wrap">
+            <canvas id="waveformCanvas" width="460" height="44" title="点击或按住拖动波形跳转进度"></canvas>
+            <div class="wave-tooltip hidden" id="waveTooltip">00:00</div>
+          </div>
           <span class="time-code" id="durTimeLabel">00:00</span>
         </div>
 
@@ -361,6 +399,7 @@
             <span>🔊</span>
             <input type="range" id="playerVolRange" min="0" max="1" step="0.05" value="1" />
           </div>
+          <button class="btn btn-ghost btn-sm hidden" id="downloadSegmentsBtn" title="打包下载所有分轨">📦 分轨</button>
           <button class="btn btn-ghost" id="downloadAudioBtn" disabled>⬇ 另存为</button>
           <button class="btn btn-cta" id="generateCtaBtn">
             <span id="generateBtnText">✦ 生成语音</span>

@@ -1,4 +1,4 @@
-"""Fish Audio REST API 客户端（纯标准库 urllib + 内置 MessagePack 支持）。"""
+"""Fish Audio REST API 客户端（纯标准库 urllib + 内置 MessagePack + 代理支持）。"""
 
 from __future__ import annotations
 
@@ -16,8 +16,23 @@ from .msgpack_lite import packb
 class FishAudioClient:
     """Fish Audio REST API 客户端（仅依赖标准库 urllib）。"""
 
-    def __init__(self, timeout: int = 120) -> None:
+    def __init__(self, timeout: int = 120, proxy_url: str = "") -> None:
         self.timeout = timeout
+        self.proxy_url = proxy_url.strip()
+
+    def _open(
+        self,
+        req: urllib_request.Request,
+        timeout: int,
+        proxy_url: Optional[str] = None,
+    ) -> Any:
+        proxy = (proxy_url if proxy_url is not None else self.proxy_url).strip()
+        if proxy:
+            opener = urllib_request.build_opener(
+                urllib_request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+            return opener.open(req, timeout=timeout)
+        return urllib_request.urlopen(req, timeout=timeout)
 
     def synthesize_tts(
         self,
@@ -26,6 +41,7 @@ class FishAudioClient:
         payload: dict[str, Any],
         on_bytes_received: Optional[Callable[[int], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
+        proxy_url: Optional[str] = None,
     ) -> tuple[bytes, dict[str, str], float]:
         """
         调用 POST /v1/tts 合成音频。
@@ -51,7 +67,7 @@ class FishAudioClient:
         )
         start = time.perf_counter()
         try:
-            with urllib_request.urlopen(req, timeout=self.timeout) as resp:
+            with self._open(req, timeout=self.timeout, proxy_url=proxy_url) as resp:
                 chunks: list[bytes] = []
                 total = 0
                 while True:
@@ -83,10 +99,9 @@ class FishAudioClient:
         page_size: int = 20,
         sort_by: str = "score",
         language: str = "",
+        proxy_url: Optional[str] = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """
-        查询音色模型列表，返回 (items, total)。
-        """
+        """查询音色模型列表，返回 (items, total)。"""
         params: list[tuple[str, str]] = [
             ("page_size", str(page_size)),
             ("page_number", str(max(1, page_number))),
@@ -107,7 +122,7 @@ class FishAudioClient:
         }
         req = urllib_request.Request(url, headers=headers, method="GET")
         try:
-            with urllib_request.urlopen(req, timeout=30) as resp:
+            with self._open(req, timeout=30, proxy_url=proxy_url) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 items = data.get("items", [])
                 total = int(data.get("total", len(items)))
@@ -118,7 +133,12 @@ class FishAudioClient:
         except urllib_error.URLError as exc:
             raise RuntimeError(f"网络连接失败: {exc.reason}") from exc
 
-    def download_audio_url(self, url: str, api_key: str = "") -> tuple[bytes, str]:
+    def download_audio_url(
+        self,
+        url: str,
+        api_key: str = "",
+        proxy_url: Optional[str] = None,
+    ) -> tuple[bytes, str]:
         """下载音色试听样例音频，返回 (audio_bytes, guessed_ext)。"""
         target_url = url.strip()
         if not target_url:
@@ -132,7 +152,7 @@ class FishAudioClient:
 
         req = urllib_request.Request(target_url, headers=headers, method="GET")
         try:
-            with urllib_request.urlopen(req, timeout=30) as resp:
+            with self._open(req, timeout=30, proxy_url=proxy_url) as resp:
                 data = resp.read()
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 ext = "mp3"
