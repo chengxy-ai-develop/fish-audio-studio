@@ -1,0 +1,5 @@
+# 酷炫桌面版原生 WebView2 窗口（可选；未安装时自动回退到系统 Edge 独立 App 窗口）
+pywebview>=5.0
+
+# 打包为独立 Windows .exe 时使用（可选）
+pyinstaller>=6.0
