@@ -1,33 +1,30 @@
-# Fish Audio API 测试工具 (v2.0)
+# Fish Audio Studio
 
-一款轻量、开箱即用的 Fish Audio 语音合成桌面工具，支持**单人 TTS 合成**、**本地参考音频零样本克隆**、**多角色剧本配音（原生多角色 / 分段逐句合并与分轨导出）**、**在线音色库检索与试听**以及**本地配置持久化**。
+一款面向 Fish Audio 的桌面级语音合成与多角色配音工作站。采用现代四区音频工作站布局，支持**单人配音**、**拖拽式零样本声音克隆**、**多角色剧本创作（文本 / 可视化对话卡片双模式）**、**卡片式音色库试听收藏**与**交互式波形播放**。
 
-基于 Python 3 标准库构建，**无需强制安装任何第三方依赖**即可直接运行。
+基于 Python 3 标准库 + 现代 WebView 桌面架构，**零强制依赖即可直接启动**，也支持一键打包为独立 Windows `.exe` 应用。
 
 ---
 
 ## 核心特性
 
-- **零依赖开箱即用**：仅使用 Python 标准库（`tkinter`、`urllib`、`wave` 与内置极简 MessagePack 编码器），直接运行即可使用。
-- **单人合成 & 零样本克隆**：
-  - 支持直接填写音色 `reference_id`、从在线音色库/收藏夹快速切换，或使用默认音色。
-  - 支持直接选择本地参考音频文件（`.wav` / `.mp3` / `.flac` 等）并填写参考文本，自动通过 `application/msgpack` 调用 Fish Audio 零样本克隆能力。
-- **多角色剧本模式**：
-  - 按 `角色名：台词` 格式编写对话，支持中英文冒号、`#` 注释行、多行台词自动拼接（自动过滤 URL 与时间戳，行首 `\` 可强制转义续行）。
-  - 支持**原生多角色合成**（自动转换为 `<|speaker:N|>` 与 `reference_id` 数组，一次请求生成）与**分段逐句合成并合并**（适合长剧本，支持逐句进度展示及独立分轨导出）。
-  - 支持剧本工程 `.json`（含角色音色映射）与纯文本 `.txt` 的导入导出。
-- **在线音色库增强**：支持关键词搜索、语言筛选（`zh`/`en`/`ja`/`ko` 等）、排序切换（评分/热度/创建时间）、`仅我的音色`、分页浏览、**一键试听音色官方样例**与**本地收藏夹**。
-- **完整的参数与调试支持**：
-  - 支持模型选择：`s3-pro-free`、`s3-pro`、`s2.1-pro-free`、`s2.1-pro`、`s2-pro`、`drama-3`、`s1`。
-  - 支持调节格式（`mp3`/`wav`/`opus`）、MP3 码率、采样率、延迟模式、文本规范化、`Seed` 固定随机种子、语速、音量、Temperature、Top-P、分段长度（`chunk_length`），并支持一键重置默认。
-  - 内置常用情绪/副语言标签快捷插入栏（`(happy)`、`(whispering)`、`(laughing)`、`(sigh)` 等）与实时字数统计。
-  - 支持中途**取消请求**、实时耗时与已接收字节进度显示。
-- **跨平台音频播放与进度控制**：
-  - 自动选择播放后端：优先 `pygame`（若已安装）；Windows 回退到单线程安全的原生 WinMM MCI；macOS 回退到 `afplay`；Linux 回退到 `ffplay` / `mpv` / `mpg123` / `paplay` / `aplay`。
-  - 支持播放、暂停/继续、停止、音频时长显示与进度条拖动（WinMM / pygame 后端）。
-- **会话历史与配置持久化**：
-  - 自动保存上次使用的配置、角色映射、剧本文本、收藏音色与（可选）API Key 至 `~/.fish_audio_tester.json`。
-  - 历史记录支持双击播放，以及右键**回填参数与文本到界面**（方便 A/B 调参对比）、另存为、打开文件位置与删除。
+- **现代音频工作站界面**：
+  - 左侧导航栏 + 中央创作区 + 右侧可折叠调参抽屉 + 底部常驻播放控台，支持**深色工作室 / 浅色工作台**一键切换与非阻塞 Toast 提示。
+  - **交互式波形播放器**：基于 Web Audio API 实时绘制音频波形，原生支持 MP3 / WAV / Opus 播放，点击波形任意位置即可精准跳转进度。
+- **单人配音 & 拖拽零样本克隆**：
+  - 支持直接填写音色 `reference_id`、从收藏夹一键切换或前往音色库挑选。
+  - 支持将本地参考音频（`.wav` / `.mp3` / `.flac` 等）直接拖入窗口并填写参考原话，自动通过 `application/msgpack` 进行即时零样本克隆。
+- **多角色剧本工作室**：
+  - 支持**文本模式**与**可视化对话卡片模式**实时切换，按角色配色展示胶囊头像，支持从剧本一键提取角色与 `.json` / `.txt` 剧本工程导入导出。
+  - 支持**原生多角色合成**（一次请求自动生成多角色对话）与**分段逐句合成并合并**（适合长剧本配音，支持逐句进度显示）。
+- **卡片式在线音色库**：
+  - 支持关键词搜索、语种筛选（`zh` / `en` / `ja` / `ko` 等）、排序切换（评分 / 热度 / 创建时间）、`仅我的音色` 与分页浏览。
+  - 每张音色卡片支持**一键试听官方样例波形**、**★ 收藏到本地收藏夹**，以及直接设为单人音色或分配给剧本角色。
+- **专业调参与历史回填**：
+  - 支持 `s3-pro-free`、`s3-pro`、`s2.1-pro-free`、`s2.1-pro`、`s2-pro`、`drama-3`、`s1` 等模型。
+  - 内置「均衡默认 / 旁白稳重 / 情绪生动 / 极速低延迟」参数预设，支持调节格式、码率、采样率、延迟、Seed、语速、音量、Temperature、Top-P 与分段长度。
+  - 内置常用情绪与副语言标签快捷插入栏（`(happy)`、`(whispering)`、`(laughing)`、`(sigh)` 等）、中途取消合成与实时耗时/字节进度显示。
+  - 会话历史支持回放、下载与**一键回填参数和文本**，方便快速微调与 A/B 对比；所有配置、角色表与收藏音色自动持久化到本地。
 
 ---
 
@@ -35,108 +32,92 @@
 
 ### 环境要求
 
-- Python 3.10 及以上（内置 `tkinter`）
-- 可选依赖：`pip install pygame`（仅在需要 Windows 下原生播放 `opus` 或更丰富的音频解码时推荐安装）
+- Python 3.10 及以上
 
-### 启动程序
-
-**1. 酷炫桌面工作站版（推荐，支持交互式波形、音色卡片、深浅色主题与对话卡片）**
+### 启动工作站
 
 ```bash
 python fish_studio.py
 ```
 
-- 若已安装 `pip install pywebview`，将启动原生 Windows WebView2 桌面窗口；
-- 未安装时自动调用系统内置 Edge / Chrome 独立桌面 App 窗口（无地址栏、零依赖）。
-- 如需打包为独立 Windows `.exe`，运行 `pip install -r requirements.txt` 后执行 `.\build_exe.ps1`。
+- **零依赖即开即用**：未安装额外依赖时，自动调用系统内置 Edge / Chrome 以**独立桌面应用窗口**启动（无浏览器标签栏与地址栏）。
+- **原生 WebView2 窗口（推荐）**：安装 `pip install pywebview` 后，将自动切换为原生内置 Windows 桌面窗口。
+- 如需极简经典界面，也可运行 `python fish_audio_tester.py`。
 
-**2. 经典轻量化 Tkinter 版**
+### 打包为独立 Windows `.exe`
 
-```bash
-python fish_audio_tester.py
+```powershell
+pip install -r requirements.txt
+.\build_exe.ps1
 ```
+
+打包完成后，直接双击 `dist\FishAudioStudio\FishAudioStudio.exe` 即可运行。
 
 ### 配置 API Key
 
 1. 前往 [Fish Audio 控制台](https://fish.audio/zh-CN/app/) 获取 API Key。
-2. 启动程序后直接在顶部输入框填入 API Key（默认勾选「记住 Key」，关闭程序时自动保存到本地配置），或在启动前配置环境变量：
+2. 启动后在左侧「⚙️ 设置与日志」中填入 API Key 并保存（默认勾选「记住 Key」，自动保存至本地配置），或提前配置环境变量：
 
 ```powershell
-# PowerShell
 $env:FISH_API_KEY="你的_API_Key"
-python fish_audio_tester.py
+python fish_studio.py
 ```
 
 ---
 
 ## 使用指南
 
-### 1. 在线音色检索与收藏
-
-1. 在顶部搜索框输入关键词（按回车直接查询），可组合「语言」「排序」「仅我的」筛选条件。
-2. 点击「获取音色列表」，通过 `◀` / `▶` 翻页浏览。
-3. 选中音色后点击「试听」可播放该音色的公开样例；点击「★ 收藏」可加入本地收藏夹，后续无需重复搜索。
-
-### 2. 多角色剧本格式规范
+### 1. 多角色剧本编写规范
 
 ```text
 # 以 # 开头的行为注释，会被自动忽略
 小明：早安！(happy) 你昨天说的那个新点子，我觉得特别有意思。
 12:30 我们在会议室细聊一下吧。
 小红：真的吗？(excited) 那我们今天下午就一起把原型做出来！
-\注意：这行虽然有冒号，但行首加了反斜杠，会作为小红的续行台词。
+\注意：这行虽然包含冒号，但行首加了反斜杠，会作为小红的续行台词。
 ```
 
 - **原生多角色**：需选择支持多角色的模型（`s3-pro-free` / `s3-pro` / `s2.1-pro` / `s2-pro` / `drama-3`，`s1` 不支持）。
-- **分段逐句合成并合并**：逐句调用单人接口并在本地无损/帧级拼接（目前支持 `mp3` 和 `wav` 格式），完成后可点击「导出分轨...」将每句独立音频保存到指定目录。
+- **分段逐句合成并合并**：逐句调用单人合成并在本地无缝拼接（支持 `mp3` 和 `wav` 格式），适合长剧本配音。
 
-### 3. 快捷键一览
+### 2. 快捷键一览
 
 | 快捷键 | 作用 |
 | --- | --- |
-| `Ctrl + Enter` | 在单人文本框或剧本编辑框中快速触发「生成语音」 |
-| `Space`（空格） | 非输入焦点下暂停/继续播放（或播放当前选中音频） |
-| `Enter`（回车） | 在音色搜索框中直接发起音色查询 |
-| 历史列表双击 | 立即播放该条历史音频 |
-| 历史列表右键 | 播放 / 回填参数与文本 / 另存为 / 打开目录 / 删除 |
+| `Ctrl + Enter` | 立即触发「生成语音」 |
+| `Space`（空格） | 非输入焦点下暂停 / 继续播放当前音频 |
+| `Enter`（回车） | 在音色库搜索框中直接发起查询 |
+| 点击底部波形 | 精准跳转到音频对应播放位置 |
 
 ---
 
-## 目录结构
+## 项目结构
 
 ```text
 fish-audio/
-├── fish_audio_tester.py          # 主入口脚本（含向后兼容导出）
+├── fish_studio.py                # 桌面工作站启动入口（WebView2 / 独立 App 窗口）
+├── fish_audio_tester.py          # 经典轻量化 Tkinter 入口
+├── build_exe.ps1                 # Windows 独立 .exe 打包脚本
+├── requirements.txt              # 可选依赖（pywebview / pyinstaller）
 ├── README.md                     # 项目说明文档
-├── fish_audio_app/
-│   ├── __init__.py               # 包导出
-│   ├── constants.py              # API 地址、模型列表、情绪标签与默认参数
-│   ├── api_client.py             # Fish Audio REST API 客户端（JSON + MessagePack）
-│   ├── msgpack_lite.py           # 零依赖纯 Python MessagePack 编码器
-│   ├── audio_player.py           # 跨平台音频播放器（含单线程 WinMM MCI 工作器）
-│   ├── audio_utils.py            # WAV/MP3 时长解析与分段合并工具
-│   ├── script_parser.py          # 多角色剧本解析与校验
-│   ├── config_store.py           # 本地配置持久化与剧本工程导入导出
-│   └── app.py                    # 主 GUI 应用实现
-└── tests/
-    └── test_fish_audio.py        # 核心模块单元测试
-```
-
----
-
-## 运行测试
-
-```bash
-python -m unittest discover -s tests -v
+└── fish_audio_app/
+    ├── constants.py              # API 地址、模型列表、情绪标签与默认参数
+    ├── api_client.py             # Fish Audio REST API 客户端（JSON + MessagePack）
+    ├── msgpack_lite.py           # 零依赖纯 Python MessagePack 编码器
+    ├── script_parser.py          # 多角色剧本解析与校验
+    ├── audio_utils.py            # WAV/MP3 时长解析与分段拼接
+    ├── config_store.py           # 本地配置持久化与剧本工程导入导出
+    ├── web_server.py             # 桌面工作站本地 API 服务
+    ├── web_ui/                   # 现代音频工作站前端（HTML / CSS / JS）
+    ├── audio_player.py           # 跨平台本地播放后端（经典版使用）
+    └── app.py                    # 经典 Tkinter 界面实现
 ```
 
 ---
 
 ## 常见问题
 
-- **Windows 下选择 `opus` 格式无法播放？**  
-  Windows 原生 WinMM MCI 仅直接支持 `mp3` 和 `wav`。建议将合成格式切换为 `mp3`/`wav`，或执行 `pip install pygame` 启用 pygame 播放后端。
 - **返回 HTTP 402 错误？**  
   表示账户余额不足，可充值或将顶部模型切换为免费模型（如 `s3-pro-free`、`s2.1-pro-free`）。
 - **本地配置文件保存在哪里？**  
-  默认保存在当前用户主目录下的 `~/.fish_audio_tester.json`（Windows 下为 `C:\Users\<用户名>\.fish_audio_tester.json`）。如不希望在本地保存 API Key，取消勾选界面顶部的「记住 Key」即可。
+  默认保存在当前用户主目录下的 `~/.fish_audio_tester.json`（Windows 下为 `C:\Users\<用户名>\.fish_audio_tester.json`）。如不希望在本地保存 API Key，在设置页取消勾选「记住 API Key」后保存即可。
